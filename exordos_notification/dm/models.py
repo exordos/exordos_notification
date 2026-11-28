@@ -40,6 +40,7 @@ from restalchemy.dm import types_dynamic
 from restalchemy.storage.sql import orm
 import zulip
 
+from exordos_notification.clients import workspace
 from exordos_notification.common import apns
 from exordos_notification.common import constants as c
 from exordos_notification.common import transports
@@ -174,6 +175,29 @@ class ZulipProtocol(types_dynamic.AbstractKindModel):
         result = client.send_message(request)
         if result["result"] != "success":
             raise RuntimeError(f"Failed to send message: {result['msg']}")
+
+
+class WorkspaceProtocol(types_dynamic.AbstractKindModel):
+    KIND = "workspace"
+
+    def send(
+        self,
+        content: "AbstractContent",
+        *,
+        project_id: sys_uuid.UUID,
+        provider_uuid: sys_uuid.UUID,
+    ) -> None:
+        if not isinstance(content, RenderedWorkspaceMessageContent):
+            raise transports.DeliveryError(
+                "workspace_unsupported_content", permanent=True
+            )
+        client = workspace.WorkspaceClient(project_id, provider_uuid)
+        client.send_message(
+            content.message_uuid,
+            content.stream_uuid,
+            content.topic_uuid,
+            content.content,
+        )
 
 
 class FirebaseProtocol(types_dynamic.AbstractKindModel):
@@ -435,6 +459,7 @@ class Provider(
             types_dynamic.KindModelType(SimpleSmtpProtocol),
             types_dynamic.KindModelType(StartTlsSmtpProtocol),
             types_dynamic.KindModelType(ZulipProtocol),
+            types_dynamic.KindModelType(WorkspaceProtocol),
             types_dynamic.KindModelType(FirebaseProtocol),
             types_dynamic.KindModelType(ApnsProtocol),
             types_dynamic.KindModelType(NotificationRelayProtocol),
@@ -443,6 +468,10 @@ class Provider(
     )
 
     def send(self, content, user_context):
+        if isinstance(self.protocol, WorkspaceProtocol):
+            return self.protocol.send(
+                content=content, project_id=self.project_id, provider_uuid=self.uuid
+            )
         if isinstance(self.protocol, FirebaseProtocol):
             self.protocol.validate_content(content)
             firebase = self.protocol.get_session(content)
@@ -633,6 +662,45 @@ ZULIP_MESSAGE_TYPE_MAP = {
 }
 
 
+class RenderedWorkspaceMessageContent(AbstractContent):
+    KIND = "rendered_workspace_message"
+    requires_user_context = False
+
+    message_uuid = properties.property(types.UUID(), required=True)
+    stream_uuid = properties.property(types.UUID(), required=True)
+    topic_uuid = properties.property(types.UUID(), required=True)
+    content = properties.property(
+        types.String(min_length=1, max_length=40000), required=True
+    )
+
+
+class WorkspaceMessageContent(AbstractContent):
+    KIND = "workspace_message"
+    requires_user_context = False
+
+    stream_uuid = properties.property(types.String(), default="{{ stream_uuid }}")
+    topic_uuid = properties.property(types.String(), default="{{ topic_uuid }}")
+    content = properties.property(
+        types.String(min_length=1, max_length=40000),
+        default="{{ message }}",
+    )
+
+    def render(
+        self, params: dict, *, message_uuid: sys_uuid.UUID
+    ) -> RenderedWorkspaceMessageContent:
+        environment = jinja2.Environment(undefined=jinja2.StrictUndefined)
+        return RenderedWorkspaceMessageContent(
+            message_uuid=message_uuid,
+            stream_uuid=sys_uuid.UUID(
+                environment.from_string(self.stream_uuid).render(**params)
+            ),
+            topic_uuid=sys_uuid.UUID(
+                environment.from_string(self.topic_uuid).render(**params)
+            ),
+            content=environment.from_string(self.content).render(**params),
+        )
+
+
 class RenderedFirebaseAndroidContent(AbstractContent):
     KIND = "rendered_firebase_android"
     requires_user_context = False
@@ -777,6 +845,7 @@ class Template(
             types_dynamic.KindModelType(EmailContent),
             types_dynamic.KindModelType(ZulipStreamMessageContent),
             types_dynamic.KindModelType(ZulipDirectMessageContent),
+            types_dynamic.KindModelType(WorkspaceMessageContent),
             types_dynamic.KindModelType(FirebaseAndroidContent),
             types_dynamic.KindModelType(ApnsContent),
             types_dynamic.KindModelType(NotificationRelayContent),
@@ -985,11 +1054,13 @@ class Event(
         for template in templates:
             params = context.copy()
             params.update(self.event_params)
-            render_options = (
-                {"event": self}
-                if isinstance(template.content, (NotificationRelayContent, ApnsContent))
-                else {}
-            )
+            render_options = {}
+            if isinstance(template.content, (NotificationRelayContent, ApnsContent)):
+                render_options["event"] = self
+            elif isinstance(template.content, WorkspaceMessageContent):
+                render_options["message_uuid"] = sys_uuid.uuid5(
+                    self.uuid, str(template.uuid)
+                )
             rendered_content = template.content.render(params, **render_options)
             rendered_events.append(
                 RenderedEvent(
@@ -1062,6 +1133,7 @@ class RenderedEvent(
             types_dynamic.KindModelType(RenderedEmailContent),
             types_dynamic.KindModelType(RenderedStreamMessageContent),
             types_dynamic.KindModelType(RenderedDirectMessageContent),
+            types_dynamic.KindModelType(RenderedWorkspaceMessageContent),
             types_dynamic.KindModelType(RenderedFirebaseAndroidContent),
             types_dynamic.KindModelType(RenderedApnsContent),
             types_dynamic.KindModelType(RenderedNotificationRelayContent),
