@@ -124,7 +124,8 @@ def test_relay_forwards_once_and_follows_upstream_status(
         content=template_content,
         is_default=True,
     )
-    with mock.patch.object(models.Event, "get_templates", return_value=[template]):
+    with mock.patch.object(models.Template, "objects") as templates:
+        templates.get_all.return_value = [template]
         relay = event.render(mock.Mock())[0]
     try:
         with pytest.raises(transports.DeliveryPending):
@@ -183,7 +184,8 @@ def test_relay_forwards_once_and_follows_upstream_status(
             event_type=event.event_type,
             event_params=event.event_params,
         )
-        with mock.patch.object(models.Event, "get_templates", return_value=[template]):
+        with mock.patch.object(models.Template, "objects") as templates:
+            templates.get_all.return_value = [template]
             next_delivery = next_event.render(mock.Mock())[0]
         if transport == "apns":
             # An iOS device can register the same APNs token again.

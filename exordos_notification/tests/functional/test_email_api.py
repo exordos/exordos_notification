@@ -263,13 +263,19 @@ def test_binding_update_keeps_owner_and_project_but_allows_transport_selection(
     first.is_default = True
     first.provider.insert()
     first.insert()
+    workspace_provider = models.Provider(
+        name="Workspace",
+        project_id=first.project_id,
+        protocol=models.WorkspaceProtocol(),
+    )
+    workspace_provider.insert()
     second = models.Template(
         name="Another transport",
         project_id=first.project_id,
         event_type=first.event_type,
-        provider=first.provider,
+        provider=workspace_provider,
         params={},
-        content=models.EmailContent(),
+        content=models.WorkspaceMessageContent(),
         is_default=True,
     )
     second.insert()
@@ -285,8 +291,10 @@ def test_binding_update_keeps_owner_and_project_but_allows_transport_selection(
         base + "/v1/bindings/", headers=headers, json=body, timeout=5
     )
     assert created.status_code == 201, created.text
+    assert created.json()["params"] == {"kind": "Dummy"}
     url = base + "/v1/bindings/" + created.json()["uuid"]
     other_owner, other_project = uuid.uuid4(), uuid.uuid4()
+    params = {"kind": "workspace", "topic_uuid": str(uuid.uuid4())}
     changed = requests.put(
         url,
         headers=headers,
@@ -294,6 +302,7 @@ def test_binding_update_keeps_owner_and_project_but_allows_transport_selection(
             "user": str(other_owner),
             "project_id": str(other_project),
             "template": "/v1/templates/" + str(second.uuid),
+            "params": params,
         },
         timeout=5,
     )
@@ -301,12 +310,23 @@ def test_binding_update_keeps_owner_and_project_but_allows_transport_selection(
     assert changed.json()["user"] == str(owner)
     assert changed.json()["project_id"] == str(project)
     assert changed.json()["template"] == "/v1/templates/" + str(second.uuid)
+    assert changed.json()["params"] == params
     hidden = requests.get(
         url,
         headers=driver.headers(user_uuid=other_owner, project_uuid=other_project),
         timeout=5,
     )
     assert hidden.status_code == 404, hidden.text
+
+    switched_back = requests.put(
+        url,
+        headers=headers,
+        json={"template": f"/v1/templates/{first.uuid}", "params": {"kind": "Dummy"}},
+        timeout=5,
+    )
+    assert switched_back.status_code == 200, switched_back.text
+    assert switched_back.json()["template"] == f"/v1/templates/{first.uuid}"
+    assert switched_back.json()["params"] == {"kind": "Dummy"}
 
 
 def test_user_exchange_preserves_both_v1_response_keys(http_server):

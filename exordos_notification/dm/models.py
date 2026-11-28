@@ -40,6 +40,7 @@ from restalchemy.dm import types_dynamic
 from restalchemy.storage.sql import orm
 import zulip
 
+from exordos_notification.clients import workspace
 from exordos_notification.common import apns
 from exordos_notification.common import constants as c
 from exordos_notification.common import transports
@@ -174,6 +175,29 @@ class ZulipProtocol(types_dynamic.AbstractKindModel):
         result = client.send_message(request)
         if result["result"] != "success":
             raise RuntimeError(f"Failed to send message: {result['msg']}")
+
+
+class WorkspaceProtocol(types_dynamic.AbstractKindModel):
+    KIND = "workspace"
+
+    def send(
+        self,
+        content: "AbstractContent",
+        *,
+        project_id: sys_uuid.UUID,
+        provider_uuid: sys_uuid.UUID,
+    ) -> None:
+        if not isinstance(content, RenderedWorkspaceMessageContent):
+            raise transports.DeliveryError(
+                "workspace_unsupported_content", permanent=True
+            )
+        client = workspace.WorkspaceClient(project_id, provider_uuid)
+        client.send_message(
+            content.message_uuid,
+            content.topic_uuid,
+            content.user_uuid,
+            content.content,
+        )
 
 
 class FirebaseProtocol(types_dynamic.AbstractKindModel):
@@ -435,6 +459,7 @@ class Provider(
             types_dynamic.KindModelType(SimpleSmtpProtocol),
             types_dynamic.KindModelType(StartTlsSmtpProtocol),
             types_dynamic.KindModelType(ZulipProtocol),
+            types_dynamic.KindModelType(WorkspaceProtocol),
             types_dynamic.KindModelType(FirebaseProtocol),
             types_dynamic.KindModelType(ApnsProtocol),
             types_dynamic.KindModelType(NotificationRelayProtocol),
@@ -443,6 +468,10 @@ class Provider(
     )
 
     def send(self, content, user_context):
+        if isinstance(self.protocol, WorkspaceProtocol):
+            return self.protocol.send(
+                content=content, project_id=self.project_id, provider_uuid=self.uuid
+            )
         if isinstance(self.protocol, FirebaseProtocol):
             self.protocol.validate_content(content)
             firebase = self.protocol.get_session(content)
@@ -633,6 +662,45 @@ ZULIP_MESSAGE_TYPE_MAP = {
 }
 
 
+class RenderedWorkspaceMessageContent(AbstractContent):
+    KIND = "rendered_workspace_message"
+    requires_user_context = False
+
+    message_uuid = properties.property(types.UUID(), required=True)
+    topic_uuid = properties.property(types.UUID(), required=True)
+    user_uuid = properties.property(types.UUID(), required=True)
+    content = properties.property(
+        types.String(min_length=1, max_length=40000), required=True
+    )
+
+
+class WorkspaceMessageContent(AbstractContent):
+    KIND = "workspace_message"
+    requires_user_context = False
+
+    content = properties.property(
+        types.String(min_length=1, max_length=40000),
+        default="{{ message }}",
+    )
+
+    def render(
+        self,
+        params: dict,
+        *,
+        message_uuid: sys_uuid.UUID,
+        topic_uuid: sys_uuid.UUID,
+        user_uuid: sys_uuid.UUID,
+    ) -> RenderedWorkspaceMessageContent:
+        return RenderedWorkspaceMessageContent(
+            message_uuid=message_uuid,
+            topic_uuid=topic_uuid,
+            user_uuid=user_uuid,
+            content=jinja2.Template(
+                self.content, undefined=jinja2.StrictUndefined
+            ).render(**params),
+        )
+
+
 class RenderedFirebaseAndroidContent(AbstractContent):
     KIND = "rendered_firebase_android"
     requires_user_context = False
@@ -777,6 +845,7 @@ class Template(
             types_dynamic.KindModelType(EmailContent),
             types_dynamic.KindModelType(ZulipStreamMessageContent),
             types_dynamic.KindModelType(ZulipDirectMessageContent),
+            types_dynamic.KindModelType(WorkspaceMessageContent),
             types_dynamic.KindModelType(FirebaseAndroidContent),
             types_dynamic.KindModelType(ApnsContent),
             types_dynamic.KindModelType(NotificationRelayContent),
@@ -857,6 +926,16 @@ class SystemExchange(types_dynamic.AbstractKindModel):
     KIND = "System"
 
 
+class DummyBindingParams(types_dynamic.AbstractKindModel):
+    KIND = "Dummy"
+
+
+class WorkspaceBindingParams(types_dynamic.AbstractKindModel):
+    KIND = "workspace"
+
+    topic_uuid = properties.property(types.UUID(), required=True)
+
+
 class Binding(
     models.ModelWithUUID,
     models.ModelWithProject,
@@ -878,6 +957,13 @@ class Binding(
         EventType,
         required=True,
     )
+    params = properties.property(
+        types_dynamic.KindModelSelectorType(
+            types_dynamic.KindModelType(DummyBindingParams),
+            types_dynamic.KindModelType(WorkspaceBindingParams),
+        ),
+        default=DummyBindingParams,
+    )
 
     def validate(self):
         super().validate()
@@ -885,6 +971,10 @@ class Binding(
             self.template.project_id != self.project_id
             and not self.template.is_default
             or self.template.event_type.uuid != self.event_type.uuid
+        ):
+            raise exceptions.ValidationErrorException()
+        if isinstance(self.params, WorkspaceBindingParams) and not isinstance(
+            self.template.content, WorkspaceMessageContent
         ):
             raise exceptions.ValidationErrorException()
 
@@ -978,18 +1068,23 @@ class Event(
         return {}
 
     def render(self, iam_client):
-        templates = self.get_templates()
-        context = self.get_context(iam_client, templates)
+        deliveries = self._get_delivery_bindings()
+        context = self.get_context(iam_client, [template for template, _ in deliveries])
 
         rendered_events = []
-        for template in templates:
+        for template, binding in deliveries:
             params = context.copy()
             params.update(self.event_params)
-            render_options = (
-                {"event": self}
-                if isinstance(template.content, (NotificationRelayContent, ApnsContent))
-                else {}
-            )
+            render_options = {}
+            if isinstance(template.content, (NotificationRelayContent, ApnsContent)):
+                render_options["event"] = self
+            elif isinstance(template.content, WorkspaceMessageContent):
+                topic_uuid = binding.params.topic_uuid
+                render_options["message_uuid"] = sys_uuid.uuid5(
+                    self.uuid, f"{template.uuid}:{topic_uuid}"
+                )
+                render_options["topic_uuid"] = topic_uuid
+                render_options["user_uuid"] = binding.user
             rendered_content = template.content.render(params, **render_options)
             rendered_events.append(
                 RenderedEvent(
@@ -1004,6 +1099,9 @@ class Event(
         return rendered_events
 
     def get_templates(self):
+        return [template for template, _ in self._get_delivery_bindings()]
+
+    def _get_delivery_bindings(self):
         selected = {}
         has_retired_push = False
         push_contents = (FirebaseAndroidContent, NotificationRelayContent, ApnsContent)
@@ -1015,18 +1113,23 @@ class Event(
                     "user": filters.EQ(self.exchange.user_uuid),
                 }
             )
-            selected = {
-                binding.template.uuid: binding.template
-                for binding in bindings
-                if not isinstance(binding.template.content, LegacyMobilePushContent)
-            }
+            for binding in bindings:
+                template = binding.template
+                if isinstance(template.content, LegacyMobilePushContent):
+                    continue
+                topic_uuid = None
+                if isinstance(template.content, WorkspaceMessageContent):
+                    if not isinstance(binding.params, WorkspaceBindingParams):
+                        continue
+                    topic_uuid = binding.params.topic_uuid
+                selected[template.uuid, topic_uuid] = (template, binding)
             has_retired_push = any(
                 isinstance(binding.template.content, LegacyMobilePushContent)
                 for binding in bindings
             )
             has_current_push = any(
                 isinstance(template.content, push_contents)
-                for template in selected.values()
+                for template, _ in selected.values()
             )
             if selected and (not has_retired_push or has_current_push):
                 return list(selected.values())
@@ -1038,14 +1141,16 @@ class Event(
         )
         if has_retired_push:
             return list(selected.values()) + [
-                template
+                (template, None)
                 for template in defaults
                 if isinstance(template.content, push_contents)
             ]
         return [
-            template
+            (template, None)
             for template in defaults
-            if not isinstance(template.content, LegacyMobilePushContent)
+            if not isinstance(
+                template.content, (LegacyMobilePushContent, WorkspaceMessageContent)
+            )
         ]
 
 
@@ -1062,6 +1167,7 @@ class RenderedEvent(
             types_dynamic.KindModelType(RenderedEmailContent),
             types_dynamic.KindModelType(RenderedStreamMessageContent),
             types_dynamic.KindModelType(RenderedDirectMessageContent),
+            types_dynamic.KindModelType(RenderedWorkspaceMessageContent),
             types_dynamic.KindModelType(RenderedFirebaseAndroidContent),
             types_dynamic.KindModelType(RenderedApnsContent),
             types_dynamic.KindModelType(RenderedNotificationRelayContent),
@@ -1146,6 +1252,11 @@ class UnprocessedEvent(
         except Exception as e:
             LOG.exception("Failed to render event")
             self.event.set_error_status(e)
+            return
+        if not rendered_events:
+            self.event.set_done_status()
+            self.event.status_description = "skipped_no_destination"
+            self.event.update()
             return
         for rendered_event in rendered_events:
             rendered_event.insert()

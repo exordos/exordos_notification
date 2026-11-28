@@ -80,8 +80,15 @@ def test_firebase_event_does_not_require_an_iam_user_lookup():
         },
     )
     iam = mock.Mock()
+    binding = models.Binding(
+        project_id=project_id,
+        event_type=event_type,
+        user=event.exchange.user_uuid,
+        template=template,
+    )
 
-    with mock.patch.object(models.Event, "get_templates", return_value=[template]):
+    with mock.patch.object(models.Binding, "objects") as bindings:
+        bindings.get_all.return_value = [binding]
         assert event.get_context(iam) == {}
         rendered = event.render(iam)
 
