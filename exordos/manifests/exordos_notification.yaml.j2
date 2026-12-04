@@ -40,7 +40,7 @@ resources:
       name: "Notification delivery endpoint"
       project_id: "12345678-c625-4fee-81d5-f691897b8142"
       variable: $exordos_notification.imports.$notification_delivery_endpoint:uuid
-      value: f"http://notification-cp.{$exordos_notification.imports.$core_local_domain:name}:8080"
+      value: f"https://notification.{$exordos_notification.imports.$core_local_domain:name}/api/notification/"
 
   # IAM
   $core.iam.organizations:

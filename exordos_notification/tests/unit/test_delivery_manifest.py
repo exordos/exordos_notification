@@ -42,5 +42,5 @@ def test_delivery_exports_independent_unset_variables():
         assert values[name]["variable"] == f"$exordos_notification.imports.${name}:uuid"
     assert values["notification_delivery_enabled"]["value"] is True
     assert values["notification_delivery_endpoint"]["value"] == (
-        'f"http://notification-cp.{$exordos_notification.imports.$core_local_domain:name}:8080"'
+        'f"https://notification.{$exordos_notification.imports.$core_local_domain:name}/api/notification/"'
     )
