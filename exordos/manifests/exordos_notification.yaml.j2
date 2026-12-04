@@ -25,8 +25,22 @@ requirements:
     from_version: "0.0.0"
   dbaas:
     from_version: "2.2.4"
+  notification_delivery:
+    from_version: "{{ version }}"
 
 resources:
+
+  $core.vs.values:
+    notification_delivery_enabled:
+      name: "Notification delivery enabled"
+      project_id: "12345678-c625-4fee-81d5-f691897b8142"
+      variable: $exordos_notification.imports.$notification_delivery_enabled:uuid
+      value: true
+    notification_delivery_endpoint:
+      name: "Notification delivery endpoint"
+      project_id: "12345678-c625-4fee-81d5-f691897b8142"
+      variable: $exordos_notification.imports.$notification_delivery_endpoint:uuid
+      value: f"https://notification.{$exordos_notification.imports.$core_local_domain:name}/api/notification/"
 
   # IAM
   $core.iam.organizations:
@@ -273,6 +287,14 @@ exports:
     kind: "resource"
 
 imports:
+  notification_delivery_enabled:
+    element: "$notification_delivery"
+    kind: "resource"
+    link: "$core.vs.variables.$notification_delivery_enabled"
+  notification_delivery_endpoint:
+    element: "$notification_delivery"
+    kind: "resource"
+    link: "$core.vs.variables.$notification_delivery_endpoint"
   core_lb:
     element: "$core"
     kind: "resource"
