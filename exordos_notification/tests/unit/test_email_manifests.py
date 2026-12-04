@@ -28,7 +28,7 @@ def test_service_and_email_are_independent_elements(trim_blocks):
         environment.get_template("exordos_notification.yaml.j2").render(**values)
     )
     resources = manifest["resources"]
-    assert set(manifest["requirements"]) == {"core", "dbaas"}
+    assert set(manifest["requirements"]) == {"core", "dbaas", "notification_delivery"}
     assert "mailaas" not in yaml.safe_dump(manifest)
     assert "core_events_conf" not in resources["$core.config.configs"]
     assert "$exordos_notification.types.email.providers" not in resources
@@ -74,6 +74,7 @@ def test_realm_acceptance_installs_email_before_its_site_configuration():
         (ROOT.parents[1] / ".github/workflows/build.yml").read_text()
     )
     elements = workflow["jobs"]["Test"]["with"]["elements"].split()
+    assert elements.index("notification_delivery") < elements.index("exordos_notification")
     assert elements.index("exordos_notification") < elements.index("notification_email")
     assert elements.index("notification_email") < elements.index(
         "notification_site_config_example"
