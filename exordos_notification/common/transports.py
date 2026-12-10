@@ -99,7 +99,9 @@ def _https_endpoint(url):
 @functools.lru_cache(maxsize=2)
 def relay_destination(transport):
     """Read the Core-managed connection once per transport and worker."""
-    path = APNS_RELAY_CREDENTIALS_FILE if transport == "apns" else RELAY_CREDENTIALS_FILE
+    path = (
+        APNS_RELAY_CREDENTIALS_FILE if transport == "apns" else RELAY_CREDENTIALS_FILE
+    )
     try:
         with open(path, encoding="utf-8") as stream:
             config = json.load(stream)
@@ -133,7 +135,10 @@ def relay_destination(transport):
 def retry_after_seconds(response, now=None):
     """Return a non-negative Retry-After delay for seconds or an HTTP date."""
 
-    value = response.headers.get("Retry-After")
+    return parse_retry_after(response.headers.get("Retry-After"), now)
+
+
+def parse_retry_after(value, now=None):
     if value is None:
         return None
     try:

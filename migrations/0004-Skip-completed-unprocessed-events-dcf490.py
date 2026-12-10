@@ -18,10 +18,6 @@ class MigrationStep(migrations.AbstractMigrationStep):
 
     def upgrade(self, session):
         session.execute("""
-            ALTER TABLE bindings
-            ADD COLUMN params JSONB NOT NULL DEFAULT '{"kind":"Dummy"}'::jsonb
-        """)
-        session.execute("""
             CREATE OR REPLACE VIEW unprocessed_events AS
             SELECT e.uuid, e.uuid AS event, e.next_retry_at, e.last_retry_at
             FROM events e LEFT JOIN rendered_events re ON re.event_id = e.uuid
@@ -35,7 +31,6 @@ class MigrationStep(migrations.AbstractMigrationStep):
             FROM events e LEFT JOIN rendered_events re ON re.event_id = e.uuid
             WHERE re.uuid IS NULL
         """)
-        session.execute("ALTER TABLE bindings DROP COLUMN params")
 
 
 migration_step = MigrationStep()
