@@ -22,6 +22,7 @@ import json
 import logging
 import smtplib
 import ssl
+import typing
 import uuid as sys_uuid
 
 from bazooka import exceptions as http_exceptions
@@ -533,9 +534,20 @@ class EventType(
 
 class AbstractContent(types_dynamic.AbstractKindModel):
     requires_user_context = True
+    render: typing.Callable[..., "AbstractContent"]
 
     def get_id(self):
         return self.__class__.__name__.lower()
+
+    def render_for_event(
+        self,
+        params: dict,
+        *,
+        event: "Event",
+        template_uuid: sys_uuid.UUID,
+        binding: "Binding | None",
+    ) -> "AbstractContent":
+        return self.render(params)
 
 
 class RenderedEmailContent(AbstractContent):
@@ -683,6 +695,23 @@ class WorkspaceMessageContent(AbstractContent):
         default="{{ message }}",
     )
 
+    def render_for_event(
+        self,
+        params: dict,
+        *,
+        event: "Event",
+        template_uuid: sys_uuid.UUID,
+        binding: "Binding | None",
+    ) -> RenderedWorkspaceMessageContent:
+        assert binding is not None
+        topic_uuid = binding.params.topic_uuid
+        return self.render(
+            params,
+            message_uuid=sys_uuid.uuid5(event.uuid, f"{template_uuid}:{topic_uuid}"),
+            topic_uuid=topic_uuid,
+            user_uuid=binding.user,
+        )
+
     def render(
         self,
         params: dict,
@@ -787,6 +816,16 @@ class ApnsContent(AbstractContent):
     KIND = "apns"
     requires_user_context = False
 
+    def render_for_event(
+        self,
+        params: dict,
+        *,
+        event: "Event",
+        template_uuid: sys_uuid.UUID,
+        binding: "Binding | None",
+    ) -> RenderedApnsContent:
+        return self.render(params, event=event)
+
     def render(self, params, *, event):
         return RenderedApnsContent(
             device_uuid=sys_uuid.UUID(params["device_uuid"]),
@@ -810,6 +849,16 @@ class RenderedNotificationRelayContent(RenderedFirebaseAndroidContent):
 class NotificationRelayContent(AbstractContent):
     KIND = "notification_relay"
     requires_user_context = False
+
+    def render_for_event(
+        self,
+        params: dict,
+        *,
+        event: "Event",
+        template_uuid: sys_uuid.UUID,
+        binding: "Binding | None",
+    ) -> RenderedNotificationRelayContent:
+        return self.render(params, event=event)
 
     def render(self, params, *, event):
         return RenderedNotificationRelayContent(
@@ -870,6 +919,21 @@ class Template(
         types.Boolean(),
         default=False,
     )
+
+    def render_delivery(
+        self, event: "Event", binding: "Binding | None", user_context: dict
+    ) -> "RenderedEvent":
+        params = {**user_context, **event.event_params}
+        content = self.content.render_for_event(
+            params, event=event, template_uuid=self.uuid, binding=binding
+        )
+        return RenderedEvent(
+            content=content,
+            event_id=event.uuid,
+            provider=self.provider,
+            user_context=user_context,
+            status=RenderedEvent.STATUS.IN_PROGRESS.value,
+        )
 
 
 class UserExchange(types_dynamic.AbstractKindModel):
@@ -1069,34 +1133,13 @@ class Event(
 
     def render(self, iam_client):
         deliveries = self._get_delivery_bindings()
-        context = self.get_context(iam_client, [template for template, _ in deliveries])
-
-        rendered_events = []
-        for template, binding in deliveries:
-            params = context.copy()
-            params.update(self.event_params)
-            render_options = {}
-            if isinstance(template.content, (NotificationRelayContent, ApnsContent)):
-                render_options["event"] = self
-            elif isinstance(template.content, WorkspaceMessageContent):
-                topic_uuid = binding.params.topic_uuid
-                render_options["message_uuid"] = sys_uuid.uuid5(
-                    self.uuid, f"{template.uuid}:{topic_uuid}"
-                )
-                render_options["topic_uuid"] = topic_uuid
-                render_options["user_uuid"] = binding.user
-            rendered_content = template.content.render(params, **render_options)
-            rendered_events.append(
-                RenderedEvent(
-                    content=rendered_content,
-                    event_id=self.uuid,
-                    provider=template.provider,
-                    user_context=context,
-                    status=StatusMixin.STATUS.IN_PROGRESS.value,
-                )
-            )
-
-        return rendered_events
+        user_context = self.get_context(
+            iam_client, [template for template, _ in deliveries]
+        )
+        return [
+            template.render_delivery(self, binding, user_context)
+            for template, binding in deliveries
+        ]
 
     def get_templates(self):
         return [template for template, _ in self._get_delivery_bindings()]

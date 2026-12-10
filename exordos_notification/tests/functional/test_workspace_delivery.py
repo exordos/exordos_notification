@@ -242,9 +242,9 @@ def test_workspace_event_delivery(http_server, monkeypatch, tmp_path, outcome):
     assert result["errors"] == []
     first, second = messages
     assert first[0] == second[0]
-    uuid.UUID(first[0]["uuid"])
+    message_uuid = uuid.uuid5(uuid.UUID(event_id), f"{template.uuid}:{topic_id}")
     assert first[0] == {
-        "uuid": first[0]["uuid"],
+        "uuid": str(message_uuid),
         "stream_uuid": stream_id,
         "topic_uuid": topic_id,
         "payload": {"kind": "markdown", "content": "**Проверка**"},
