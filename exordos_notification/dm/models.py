@@ -531,11 +531,29 @@ class EventType(
     __tablename__ = "event_types"
 
 
+class DummyBindingParams(types_dynamic.AbstractKindModel):
+    KIND = "Dummy"
+
+
+class WorkspaceBindingParams(types_dynamic.AbstractKindModel):
+    KIND = "workspace"
+
+    topic_uuid = properties.property(types.UUID(), required=True)
+
+
 class AbstractContent(types_dynamic.AbstractKindModel):
     requires_user_context = True
+    binding_param_types: tuple[type[types_dynamic.AbstractKindModel], ...] = (
+        DummyBindingParams,
+    )
 
     def get_id(self):
         return self.__class__.__name__.lower()
+
+    @classmethod
+    def validate_binding_params(cls, params: types_dynamic.AbstractKindModel) -> None:
+        if not isinstance(params, cls.binding_param_types):
+            raise exceptions.ValidationErrorException()
 
     def delivery_key(self, binding: "Binding") -> tuple[sys_uuid.UUID, ...] | None:
         """Return the deduplication key, or None to skip this binding."""
@@ -681,6 +699,7 @@ class RenderedWorkspaceMessageContent(AbstractContent):
 class WorkspaceMessageContent(AbstractContent):
     KIND = "workspace_message"
     requires_user_context = False
+    binding_param_types = (WorkspaceBindingParams,)
 
     content = properties.property(
         types.String(min_length=1, max_length=40000),
@@ -885,11 +904,11 @@ class Template(
 
     def validate(self) -> None:
         super().validate()
-        # A template keeps the parameter type expected by its bindings.
+        # A template keeps the parameter types expected by its bindings.
         previous_content = self.properties["content"].old_value
-        was_workspace = isinstance(previous_content, WorkspaceMessageContent)
-        is_workspace = isinstance(self.content, WorkspaceMessageContent)
-        if was_workspace != is_workspace:
+        if set(previous_content.binding_param_types) != set(
+            self.content.binding_param_types
+        ):
             raise exceptions.ValidationErrorException()
 
     def render_delivery(
@@ -960,16 +979,6 @@ class SystemExchange(types_dynamic.AbstractKindModel):
     KIND = "System"
 
 
-class DummyBindingParams(types_dynamic.AbstractKindModel):
-    KIND = "Dummy"
-
-
-class WorkspaceBindingParams(types_dynamic.AbstractKindModel):
-    KIND = "workspace"
-
-    topic_uuid = properties.property(types.UUID(), required=True)
-
-
 class Binding(
     models.ModelWithUUID,
     models.ModelWithProject,
@@ -1008,10 +1017,7 @@ class Binding(
             or template.event_type.uuid != self.event_type.uuid
         ):
             raise exceptions.ValidationErrorException()
-        is_workspace_template = isinstance(template.content, WorkspaceMessageContent)
-        has_workspace_params = isinstance(self.params, WorkspaceBindingParams)
-        if is_workspace_template != has_workspace_params:
-            raise exceptions.ValidationErrorException()
+        template.content.validate_binding_params(self.params)
 
 
 class StatusMixin(models.Model):
