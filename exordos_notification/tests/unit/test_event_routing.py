@@ -155,3 +155,37 @@ class EventRoutingTest(unittest.TestCase):
             rendered = self.event.render(self.iam)
 
         self.assertEqual(["Selected", "Other"], [e.content.title for e in rendered])
+
+    def test_workspace_bindings_deduplicate_by_topic(self):
+        provider = models.Provider(
+            name="Workspace",
+            project_id=self.project_uuid,
+            protocol=models.WorkspaceProtocol(),
+        )
+        template = models.Template(
+            name="Workspace",
+            project_id=self.project_uuid,
+            params={},
+            provider=provider,
+            event_type=self.event_type,
+            content=models.WorkspaceMessageContent(content="Notification"),
+        )
+        first_topic = uuid.uuid4()
+        second_topic = uuid.uuid4()
+        with mock.patch.object(models.Binding, "objects") as bindings:
+            bindings.get_all.return_value = [
+                models.Binding(
+                    user=self.user_uuid,
+                    project_id=self.project_uuid,
+                    template=template,
+                    event_type=self.event_type,
+                    params=models.WorkspaceBindingParams(topic_uuid=topic_uuid),
+                )
+                for topic_uuid in (first_topic, first_topic, second_topic)
+            ]
+
+            rendered = self.event.render(self.iam)
+
+        self.assertEqual(
+            [first_topic, second_topic], [item.content.topic_uuid for item in rendered]
+        )

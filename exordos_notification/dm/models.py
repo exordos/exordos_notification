@@ -537,6 +537,10 @@ class AbstractContent(types_dynamic.AbstractKindModel):
     def get_id(self):
         return self.__class__.__name__.lower()
 
+    def delivery_key(self, binding: "Binding") -> tuple[sys_uuid.UUID, ...] | None:
+        """Return the deduplication key, or None to skip this binding."""
+        return (binding.template.uuid,)
+
 
 class RenderedEmailContent(AbstractContent):
     KIND = "rendered_email"
@@ -682,6 +686,12 @@ class WorkspaceMessageContent(AbstractContent):
         types.String(min_length=1, max_length=40000),
         default="{{ message }}",
     )
+
+    def delivery_key(self, binding: "Binding") -> tuple[sys_uuid.UUID, ...] | None:
+        params = binding.params
+        if not isinstance(params, WorkspaceBindingParams):
+            return None
+        return binding.template.uuid, params.topic_uuid
 
     def render(
         self,
@@ -829,6 +839,9 @@ class LegacyMobilePushContent(AbstractContent):
 
     KIND = "mobile_push"
     requires_user_context = False
+
+    def delivery_key(self, binding: "Binding") -> None:
+        return None
 
 
 class Template(
@@ -1109,14 +1122,9 @@ class Event(
             )
             for binding in bindings:
                 template = binding.template
-                if isinstance(template.content, LegacyMobilePushContent):
-                    continue
-                topic_uuid = None
-                if isinstance(template.content, WorkspaceMessageContent):
-                    if not isinstance(binding.params, WorkspaceBindingParams):
-                        continue
-                    topic_uuid = binding.params.topic_uuid
-                selected[template.uuid, topic_uuid] = (template, binding)
+                key = template.content.delivery_key(binding)
+                if key is not None:
+                    selected[key] = (template, binding)
             has_retired_push = any(
                 isinstance(binding.template.content, LegacyMobilePushContent)
                 for binding in bindings
