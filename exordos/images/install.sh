@@ -42,7 +42,20 @@ sudo install -d -m 0700 /etc/nginx/notification-tls
 sudo rm -f /etc/nginx/sites-enabled/default
 sudo systemctl disable --now nginx.service
 
-curl -LsSf https://releases.astral.sh/github/uv/releases/download/0.10.12/uv-installer.sh | sh
+(
+    installer=$(mktemp)
+    trap 'rm -f "$installer"' EXIT
+    uv_release=uv/releases/download/0.10.12
+    for base in https://github.com/astral-sh https://releases.astral.sh/github; do
+        url="$base/$uv_release"
+        if curl -fsSL --connect-timeout 15 --max-time 60 --retry 2 --retry-max-time 60 \
+            -o "$installer" "$url/uv-installer.sh" &&
+            UV_DOWNLOAD_URL="$url" timeout --kill-after=10s 180s sh "$installer"; then
+            exit 0
+        fi
+    done
+    exit 1
+)
 source "$HOME"/.local/bin/env
 
 # Install exordos notification
