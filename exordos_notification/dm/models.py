@@ -543,16 +543,19 @@ class WorkspaceBindingParams(types_dynamic.AbstractKindModel):
 
 class AbstractContent(types_dynamic.AbstractKindModel):
     requires_user_context = True
-    binding_param_types: tuple[type[types_dynamic.AbstractKindModel], ...] = (
+    _binding_param_types: tuple[type[types_dynamic.AbstractKindModel], ...] = (
         DummyBindingParams,
     )
 
     def get_id(self):
         return self.__class__.__name__.lower()
 
-    @classmethod
-    def validate_binding_params(cls, params: types_dynamic.AbstractKindModel) -> None:
-        if not isinstance(params, cls.binding_param_types):
+    def validate_binding_params(self, params: types_dynamic.AbstractKindModel) -> None:
+        if not isinstance(params, self._binding_param_types):
+            raise exceptions.ValidationErrorException()
+
+    def validate_replacement(self, previous_content: "AbstractContent") -> None:
+        if set(self._binding_param_types) != set(previous_content._binding_param_types):
             raise exceptions.ValidationErrorException()
 
     def delivery_key(self, binding: "Binding") -> tuple[sys_uuid.UUID, ...] | None:
@@ -699,7 +702,7 @@ class RenderedWorkspaceMessageContent(AbstractContent):
 class WorkspaceMessageContent(AbstractContent):
     KIND = "workspace_message"
     requires_user_context = False
-    binding_param_types = (WorkspaceBindingParams,)
+    _binding_param_types = (WorkspaceBindingParams,)
 
     content = properties.property(
         types.String(min_length=1, max_length=40000),
@@ -906,10 +909,7 @@ class Template(
         super().validate()
         # A template keeps the parameter types expected by its bindings.
         previous_content = self.properties["content"].old_value
-        if set(previous_content.binding_param_types) != set(
-            self.content.binding_param_types
-        ):
-            raise exceptions.ValidationErrorException()
+        self.content.validate_replacement(previous_content)
 
     def render_delivery(
         self, event: "Event", binding: "Binding | None", user_context: dict
