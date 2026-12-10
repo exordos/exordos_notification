@@ -22,7 +22,6 @@ import json
 import logging
 import smtplib
 import ssl
-import typing
 import uuid as sys_uuid
 
 from bazooka import exceptions as http_exceptions
@@ -534,20 +533,9 @@ class EventType(
 
 class AbstractContent(types_dynamic.AbstractKindModel):
     requires_user_context = True
-    render: typing.Callable[..., "AbstractContent"]
 
     def get_id(self):
         return self.__class__.__name__.lower()
-
-    def render_for_event(
-        self,
-        params: dict,
-        *,
-        event: "Event",
-        template_uuid: sys_uuid.UUID,
-        binding: "Binding | None",
-    ) -> "AbstractContent":
-        return self.render(params)
 
 
 class RenderedEmailContent(AbstractContent):
@@ -578,7 +566,7 @@ class EmailContent(RenderedEmailContent):
         default=None,
     )
 
-    def render(self, params):
+    def render(self, params, *, event=None, binding=None):
         return RenderedEmailContent(
             recipient=(
                 jinja2.Template(
@@ -625,7 +613,7 @@ class ZulipStreamMessageContent(RenderedStreamMessageContent):
         default="{{ message }}",
     )
 
-    def render(self, params):
+    def render(self, params, *, event=None, binding=None):
         return RenderedStreamMessageContent(
             to=jinja2.Template(self.to).render(**params),
             topic=jinja2.Template(self.topic).render(**params),
@@ -658,7 +646,7 @@ class ZulipDirectMessageContent(RenderedDirectMessageContent):
         default="{{ message }}",
     )
 
-    def render(self, params):
+    def render(self, params, *, event=None, binding=None):
         return RenderedDirectMessageContent(
             to=[
                 user.strip()
@@ -695,35 +683,21 @@ class WorkspaceMessageContent(AbstractContent):
         default="{{ message }}",
     )
 
-    def render_for_event(
-        self,
-        params: dict,
-        *,
-        event: "Event",
-        template_uuid: sys_uuid.UUID,
-        binding: "Binding | None",
-    ) -> RenderedWorkspaceMessageContent:
-        assert binding is not None
-        topic_uuid = binding.params.topic_uuid
-        return self.render(
-            params,
-            message_uuid=sys_uuid.uuid5(event.uuid, f"{template_uuid}:{topic_uuid}"),
-            topic_uuid=topic_uuid,
-            user_uuid=binding.user,
-        )
-
     def render(
         self,
         params: dict,
         *,
-        message_uuid: sys_uuid.UUID,
-        topic_uuid: sys_uuid.UUID,
-        user_uuid: sys_uuid.UUID,
+        event: "Event",
+        binding: "Binding | None",
     ) -> RenderedWorkspaceMessageContent:
+        assert binding is not None
+        topic_uuid = binding.params.topic_uuid
         return RenderedWorkspaceMessageContent(
-            message_uuid=message_uuid,
+            message_uuid=sys_uuid.uuid5(
+                event.uuid, f"{binding.template.uuid}:{topic_uuid}"
+            ),
             topic_uuid=topic_uuid,
-            user_uuid=user_uuid,
+            user_uuid=binding.user,
             content=jinja2.Template(
                 self.content, undefined=jinja2.StrictUndefined
             ).render(**params),
@@ -773,7 +747,7 @@ class FirebaseAndroidContent(AbstractContent):
         default="{{ priority | default('normal') }}",
     )
 
-    def render(self, params):
+    def render(self, params, *, event=None, binding=None):
         if not all(
             isinstance(key, str) and isinstance(value, str)
             for key, value in self.data.items()
@@ -816,17 +790,7 @@ class ApnsContent(AbstractContent):
     KIND = "apns"
     requires_user_context = False
 
-    def render_for_event(
-        self,
-        params: dict,
-        *,
-        event: "Event",
-        template_uuid: sys_uuid.UUID,
-        binding: "Binding | None",
-    ) -> RenderedApnsContent:
-        return self.render(params, event=event)
-
-    def render(self, params, *, event):
+    def render(self, params, *, event, binding=None):
         return RenderedApnsContent(
             device_uuid=sys_uuid.UUID(params["device_uuid"]),
             event_uuid=event.uuid,
@@ -850,17 +814,7 @@ class NotificationRelayContent(AbstractContent):
     KIND = "notification_relay"
     requires_user_context = False
 
-    def render_for_event(
-        self,
-        params: dict,
-        *,
-        event: "Event",
-        template_uuid: sys_uuid.UUID,
-        binding: "Binding | None",
-    ) -> RenderedNotificationRelayContent:
-        return self.render(params, event=event)
-
-    def render(self, params, *, event):
+    def render(self, params, *, event, binding=None):
         return RenderedNotificationRelayContent(
             event_uuid=event.uuid,
             expires_at=event.last_retry_at,
@@ -924,9 +878,7 @@ class Template(
         self, event: "Event", binding: "Binding | None", user_context: dict
     ) -> "RenderedEvent":
         params = {**user_context, **event.event_params}
-        content = self.content.render_for_event(
-            params, event=event, template_uuid=self.uuid, binding=binding
-        )
+        content = self.content.render(params, event=event, binding=binding)
         return RenderedEvent(
             content=content,
             event_id=event.uuid,
