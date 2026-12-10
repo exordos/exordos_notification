@@ -24,7 +24,6 @@ from exordos_notification.services.providers import agents as provider
         "wrong_topic",
         "not_a_member",
         "no_binding",
-        "dummy_binding",
     ],
 )
 def test_workspace_event_delivery(http_server, monkeypatch, tmp_path, outcome):
@@ -69,15 +68,13 @@ def test_workspace_event_delivery(http_server, monkeypatch, tmp_path, outcome):
     event_type_ref = f"/v1/event_types/{event_type.uuid}"
     binding_headers = driver.headers(project_uuid=project, user_uuid=recipient_id)
     binding_url = f"{base}/v1/bindings/"
+    workspace_params = {"kind": "workspace", "topic_uuid": topic_id}
     binding_params = {
         "event_type": event_type_ref,
         "template": f"/v1/templates/{template.uuid}",
+        "params": workspace_params,
     }
     if outcome != "no_binding":
-        expected_params = {"kind": "Dummy"}
-        if outcome != "dummy_binding":
-            expected_params = {"kind": "workspace", "topic_uuid": topic_id}
-            binding_params["params"] = expected_params
         binding = requests.post(
             binding_url,
             json=binding_params,
@@ -85,7 +82,7 @@ def test_workspace_event_delivery(http_server, monkeypatch, tmp_path, outcome):
             timeout=5,
         )
         assert binding.status_code == 201, binding.text
-        assert binding.json()["params"] == expected_params
+        assert binding.json()["params"] == workspace_params
 
     request = requests.Session.request
     messages, lookups = [], []
@@ -181,7 +178,7 @@ def test_workspace_event_delivery(http_server, monkeypatch, tmp_path, outcome):
     event_builder._iteration()
     event_url = f"{base}/v1/events/{event_id}"
     result = requests.get(event_url, headers=headers, timeout=5).json()
-    if outcome in {"no_binding", "dummy_binding"}:
+    if outcome == "no_binding":
         assert result["status"] == "ACTIVE"
         assert result["status_description"] == "skipped_no_destination"
         assert not (lookups or messages)
@@ -256,6 +253,8 @@ def test_workspace_event_delivery(http_server, monkeypatch, tmp_path, outcome):
 @pytest.mark.parametrize(
     "params",
     [
+        None,
+        {"kind": "Dummy"},
         [],
         {},
         {"kind": "workspace"},
@@ -286,8 +285,9 @@ def test_workspace_binding_rejects_invalid_params(http_server, params):
     body = {
         "event_type": f"/v1/event_types/{event_type.uuid}",
         "template": f"/v1/templates/{template.uuid}",
-        "params": params,
     }
+    if params is not None:
+        body["params"] = params
     response = requests.post(
         f"{base}/v1/bindings/",
         json=body,

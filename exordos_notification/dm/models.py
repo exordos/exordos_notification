@@ -687,11 +687,8 @@ class WorkspaceMessageContent(AbstractContent):
         default="{{ message }}",
     )
 
-    def delivery_key(self, binding: "Binding") -> tuple[sys_uuid.UUID, ...] | None:
-        params = binding.params
-        if not isinstance(params, WorkspaceBindingParams):
-            return None
-        return binding.template.uuid, params.topic_uuid
+    def delivery_key(self, binding: "Binding") -> tuple[sys_uuid.UUID, sys_uuid.UUID]:
+        return binding.template.uuid, binding.params.topic_uuid
 
     def render(
         self,
@@ -886,6 +883,15 @@ class Template(
         default=False,
     )
 
+    def validate(self) -> None:
+        super().validate()
+        # A template keeps the parameter type expected by its bindings.
+        previous_content = self.properties["content"].old_value
+        was_workspace = isinstance(previous_content, WorkspaceMessageContent)
+        is_workspace = isinstance(self.content, WorkspaceMessageContent)
+        if was_workspace != is_workspace:
+            raise exceptions.ValidationErrorException()
+
     def render_delivery(
         self, event: "Event", binding: "Binding | None", user_context: dict
     ) -> "RenderedEvent":
@@ -995,15 +1001,16 @@ class Binding(
 
     def validate(self):
         super().validate()
+        template = self.template
         if (
-            self.template.project_id != self.project_id
-            and not self.template.is_default
-            or self.template.event_type.uuid != self.event_type.uuid
+            template.project_id != self.project_id
+            and not template.is_default
+            or template.event_type.uuid != self.event_type.uuid
         ):
             raise exceptions.ValidationErrorException()
-        if isinstance(self.params, WorkspaceBindingParams) and not isinstance(
-            self.template.content, WorkspaceMessageContent
-        ):
+        is_workspace_template = isinstance(template.content, WorkspaceMessageContent)
+        has_workspace_params = isinstance(self.params, WorkspaceBindingParams)
+        if is_workspace_template != has_workspace_params:
             raise exceptions.ValidationErrorException()
 
 
