@@ -688,9 +688,8 @@ class WorkspaceMessageContent(AbstractContent):
         params: dict,
         *,
         event: "Event",
-        binding: "Binding | None",
+        binding: "Binding",
     ) -> RenderedWorkspaceMessageContent:
-        assert binding is not None
         topic_uuid = binding.params.topic_uuid
         return RenderedWorkspaceMessageContent(
             message_uuid=sys_uuid.uuid5(
