@@ -28,6 +28,7 @@ from bazooka import exceptions as http_exceptions
 from gcl_sdk.agents.universal.dm import models as ua_models
 from google.auth import exceptions as google_auth_exceptions
 import jinja2
+from jinja2 import sandbox
 from psycopg.types import json as sql_json
 import requests
 from restalchemy.common import exceptions
@@ -40,6 +41,7 @@ from restalchemy.dm import types_dynamic
 from restalchemy.storage.sql import orm
 import zulip
 
+from exordos_notification.clients import workspace
 from exordos_notification.common import apns
 from exordos_notification.common import constants as c
 from exordos_notification.common import transports
@@ -174,6 +176,64 @@ class ZulipProtocol(types_dynamic.AbstractKindModel):
         result = client.send_message(request)
         if result["result"] != "success":
             raise RuntimeError(f"Failed to send message: {result['msg']}")
+
+
+class WorkspaceProtocol(types_dynamic.AbstractKindModel):
+    KIND = "workspace"
+
+    endpoint = properties.property(types.String(max_length=512), required=True)
+    workspace_project_id = properties.property(types.UUID(), required=True)
+    topic_uuid = properties.property(types.UUID(), required=True)
+    access_token = properties.property(types.AllowNone(types.String(max_length=8192)))
+    encrypted_access_token = properties.property(
+        types.AllowNone(types.String(max_length=12000))
+    )
+
+    def validate(self):
+        super().validate()
+        try:
+            workspace.https_origin(self.endpoint)
+        except ValueError:
+            raise exceptions.ValidationErrorException() from None
+        if self.access_token is not None:
+            if workspace.TOKEN_PATTERN.fullmatch(self.access_token) is None:
+                raise exceptions.ValidationErrorException()
+        elif not self.encrypted_access_token:
+            raise exceptions.ValidationErrorException()
+
+    @property
+    def destination(self):
+        endpoint = workspace.https_origin(self.endpoint)
+        return f"{endpoint}/{self.workspace_project_id}/{self.topic_uuid}"
+
+    def send(self, content, user_context):
+        if not isinstance(content, RenderedWorkspaceMessageContent):
+            raise transports.DeliveryError(
+                "workspace_unsupported_content", permanent=True
+            )
+        if content.destination != self.destination:
+            raise transports.DeliveryError(
+                "workspace_destination_changed", permanent=True
+            )
+        client = workspace.WorkspaceClient(
+            self.endpoint, self.workspace_project_id, self.encrypted_access_token
+        )
+        client.send_message(content.message_uuid, self.topic_uuid, content.content)
+
+
+class WorkspaceProtocolType(types_dynamic.KindModelType):
+    def to_simple_type(self, value):
+        data = super().to_simple_type(value)
+        access_token = data.pop("access_token")
+        if access_token is not None:
+            data["encrypted_access_token"] = workspace.encrypt_token(access_token)
+        return data
+
+    def to_openapi_spec(self, prop_kwargs):
+        spec = super().to_openapi_spec(prop_kwargs)
+        spec["properties"].pop("encrypted_access_token")
+        spec["properties"]["access_token"]["writeOnly"] = True
+        return spec
 
 
 class FirebaseProtocol(types_dynamic.AbstractKindModel):
@@ -388,8 +448,8 @@ class NotificationRelayProtocol(types_dynamic.AbstractKindModel):
         raise transports.DeliveryPending()
 
 
-class FirebaseProtocolType(types_dynamic.KindModelSelectorType):
-    """Read the obsolete provider shape without honoring its credential path."""
+class ProviderProtocolType(types_dynamic.KindModelSelectorType):
+    """Handle legacy Firebase input and write-only Workspace credentials."""
 
     def from_simple_type(self, value):
         if isinstance(value, dict) and value.get("kind") == FirebaseProtocol.KIND:
@@ -397,6 +457,16 @@ class FirebaseProtocolType(types_dynamic.KindModelSelectorType):
             value.pop("credentials_file", None)
             value.pop("firebase_project_id", None)
         return super().from_simple_type(value)
+
+    def dump_value(self, value):
+        if isinstance(value, WorkspaceProtocol):
+            return {
+                "kind": value.kind,
+                "endpoint": value.endpoint,
+                "workspace_project_id": str(value.workspace_project_id),
+                "topic_uuid": str(value.topic_uuid),
+            }
+        return super().dump_value(value)
 
 
 class InactiveToken(
@@ -431,16 +501,28 @@ class Provider(
     __tablename__ = "providers"
 
     protocol = properties.property(
-        FirebaseProtocolType(
+        ProviderProtocolType(
             types_dynamic.KindModelType(SimpleSmtpProtocol),
             types_dynamic.KindModelType(StartTlsSmtpProtocol),
             types_dynamic.KindModelType(ZulipProtocol),
+            WorkspaceProtocolType(WorkspaceProtocol),
             types_dynamic.KindModelType(FirebaseProtocol),
             types_dynamic.KindModelType(ApnsProtocol),
             types_dynamic.KindModelType(NotificationRelayProtocol),
         ),
         required=True,
     )
+
+    def validate(self):
+        super().validate()
+        previous = self.properties["protocol"].old_value
+        if previous is not None and (
+            isinstance(previous, WorkspaceProtocol)
+            != isinstance(self.protocol, WorkspaceProtocol)
+        ):
+            raise exceptions.ValidationErrorException()
+        if isinstance(self.protocol, WorkspaceProtocol):
+            self.protocol.validate()
 
     def send(self, content, user_context):
         if isinstance(self.protocol, FirebaseProtocol):
@@ -537,7 +619,7 @@ class EmailContent(RenderedEmailContent):
         default=None,
     )
 
-    def render(self, params):
+    def render(self, params, *, event=None, template=None):
         return RenderedEmailContent(
             recipient=(
                 jinja2.Template(
@@ -584,7 +666,7 @@ class ZulipStreamMessageContent(RenderedStreamMessageContent):
         default="{{ message }}",
     )
 
-    def render(self, params):
+    def render(self, params, *, event=None, template=None):
         return RenderedStreamMessageContent(
             to=jinja2.Template(self.to).render(**params),
             topic=jinja2.Template(self.topic).render(**params),
@@ -617,7 +699,7 @@ class ZulipDirectMessageContent(RenderedDirectMessageContent):
         default="{{ message }}",
     )
 
-    def render(self, params):
+    def render(self, params, *, event=None, template=None):
         return RenderedDirectMessageContent(
             to=[
                 user.strip()
@@ -631,6 +713,39 @@ ZULIP_MESSAGE_TYPE_MAP = {
     RenderedStreamMessageContent.KIND: "stream",
     RenderedDirectMessageContent.KIND: "direct",
 }
+
+
+class RenderedWorkspaceMessageContent(AbstractContent):
+    KIND = "rendered_workspace_message"
+    requires_user_context = False
+
+    message_uuid = properties.property(types.UUID(), required=True)
+    destination = properties.property(types.String(max_length=600), required=True)
+    content = properties.property(
+        types.String(min_length=1, max_length=40000), required=True
+    )
+
+
+class WorkspaceMessageContent(AbstractContent):
+    KIND = "workspace_message"
+    requires_user_context = False
+
+    content = properties.property(
+        types.String(min_length=1, max_length=40000),
+        default="{{ message }}",
+    )
+
+    def render(
+        self, params: dict, *, event: "Event", template: "Template"
+    ) -> RenderedWorkspaceMessageContent:
+        environment = sandbox.ImmutableSandboxedEnvironment(
+            undefined=jinja2.StrictUndefined
+        )
+        return RenderedWorkspaceMessageContent(
+            message_uuid=sys_uuid.uuid5(event.uuid, str(template.uuid)),
+            destination=template.provider.protocol.destination,
+            content=environment.from_string(self.content).render(**params),
+        )
 
 
 class RenderedFirebaseAndroidContent(AbstractContent):
@@ -676,7 +791,7 @@ class FirebaseAndroidContent(AbstractContent):
         default="{{ priority | default('normal') }}",
     )
 
-    def render(self, params):
+    def render(self, params, *, event=None, template=None):
         if not all(
             isinstance(key, str) and isinstance(value, str)
             for key, value in self.data.items()
@@ -719,7 +834,7 @@ class ApnsContent(AbstractContent):
     KIND = "apns"
     requires_user_context = False
 
-    def render(self, params, *, event):
+    def render(self, params, *, event, template=None):
         return RenderedApnsContent(
             device_uuid=sys_uuid.UUID(params["device_uuid"]),
             event_uuid=event.uuid,
@@ -743,7 +858,7 @@ class NotificationRelayContent(AbstractContent):
     KIND = "notification_relay"
     requires_user_context = False
 
-    def render(self, params, *, event):
+    def render(self, params, *, event, template=None):
         return RenderedNotificationRelayContent(
             event_uuid=event.uuid,
             expires_at=event.last_retry_at,
@@ -777,6 +892,7 @@ class Template(
             types_dynamic.KindModelType(EmailContent),
             types_dynamic.KindModelType(ZulipStreamMessageContent),
             types_dynamic.KindModelType(ZulipDirectMessageContent),
+            types_dynamic.KindModelType(WorkspaceMessageContent),
             types_dynamic.KindModelType(FirebaseAndroidContent),
             types_dynamic.KindModelType(ApnsContent),
             types_dynamic.KindModelType(NotificationRelayContent),
@@ -801,6 +917,34 @@ class Template(
         types.Boolean(),
         default=False,
     )
+
+    def validate(self):
+        super().validate()
+        if isinstance(self.content, WorkspaceMessageContent) != isinstance(
+            self.provider.protocol, WorkspaceProtocol
+        ):
+            raise exceptions.ValidationErrorException()
+        if isinstance(self.content, WorkspaceMessageContent) and (
+            self.provider.project_id != self.project_id
+        ):
+            raise exceptions.ValidationErrorException()
+
+    def is_available_for_project(self, project_id):
+        return (
+            not isinstance(self.content, WorkspaceMessageContent)
+            or self.project_id == self.provider.project_id == project_id
+        )
+
+    def render_delivery(self, event: "Event", user_context: dict) -> "RenderedEvent":
+        params = {**user_context, **event.event_params}
+        content = self.content.render(params, event=event, template=self)
+        return RenderedEvent(
+            content=content,
+            event_id=event.uuid,
+            provider=self.provider,
+            user_context=user_context,
+            status=RenderedEvent.STATUS.IN_PROGRESS.value,
+        )
 
 
 class UserExchange(types_dynamic.AbstractKindModel):
@@ -881,10 +1025,11 @@ class Binding(
 
     def validate(self):
         super().validate()
+        template = self.template
         if (
-            self.template.project_id != self.project_id
-            and not self.template.is_default
-            or self.template.event_type.uuid != self.event_type.uuid
+            (template.project_id != self.project_id and not template.is_default)
+            or not template.is_available_for_project(self.project_id)
+            or template.event_type.uuid != self.event_type.uuid
         ):
             raise exceptions.ValidationErrorException()
 
@@ -979,29 +1124,8 @@ class Event(
 
     def render(self, iam_client):
         templates = self.get_templates()
-        context = self.get_context(iam_client, templates)
-
-        rendered_events = []
-        for template in templates:
-            params = context.copy()
-            params.update(self.event_params)
-            render_options = (
-                {"event": self}
-                if isinstance(template.content, (NotificationRelayContent, ApnsContent))
-                else {}
-            )
-            rendered_content = template.content.render(params, **render_options)
-            rendered_events.append(
-                RenderedEvent(
-                    content=rendered_content,
-                    event_id=self.uuid,
-                    provider=template.provider,
-                    user_context=context,
-                    status=StatusMixin.STATUS.IN_PROGRESS.value,
-                )
-            )
-
-        return rendered_events
+        user_context = self.get_context(iam_client, templates)
+        return [template.render_delivery(self, user_context) for template in templates]
 
     def get_templates(self):
         selected = {}
@@ -1018,7 +1142,10 @@ class Event(
             selected = {
                 binding.template.uuid: binding.template
                 for binding in bindings
-                if not isinstance(binding.template.content, LegacyMobilePushContent)
+                if (
+                    not isinstance(binding.template.content, LegacyMobilePushContent)
+                    and binding.template.is_available_for_project(self.project_id)
+                )
             }
             has_retired_push = any(
                 isinstance(binding.template.content, LegacyMobilePushContent)
@@ -1046,6 +1173,7 @@ class Event(
             template
             for template in defaults
             if not isinstance(template.content, LegacyMobilePushContent)
+            and template.is_available_for_project(self.project_id)
         ]
 
 
@@ -1062,6 +1190,7 @@ class RenderedEvent(
             types_dynamic.KindModelType(RenderedEmailContent),
             types_dynamic.KindModelType(RenderedStreamMessageContent),
             types_dynamic.KindModelType(RenderedDirectMessageContent),
+            types_dynamic.KindModelType(RenderedWorkspaceMessageContent),
             types_dynamic.KindModelType(RenderedFirebaseAndroidContent),
             types_dynamic.KindModelType(RenderedApnsContent),
             types_dynamic.KindModelType(RenderedNotificationRelayContent),
@@ -1146,6 +1275,11 @@ class UnprocessedEvent(
         except Exception as e:
             LOG.exception("Failed to render event")
             self.event.set_error_status(e)
+            return
+        if not rendered_events:
+            self.event.set_done_status()
+            self.event.status_description = "skipped_no_destination"
+            self.event.update()
             return
         for rendered_event in rendered_events:
             rendered_event.insert()

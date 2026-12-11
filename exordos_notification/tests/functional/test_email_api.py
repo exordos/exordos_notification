@@ -269,7 +269,7 @@ def test_binding_update_keeps_owner_and_project_but_allows_transport_selection(
         event_type=first.event_type,
         provider=first.provider,
         params={},
-        content=models.EmailContent(),
+        content=models.EmailContent(title="Other"),
         is_default=True,
     )
     second.insert()
@@ -285,6 +285,7 @@ def test_binding_update_keeps_owner_and_project_but_allows_transport_selection(
         base + "/v1/bindings/", headers=headers, json=body, timeout=5
     )
     assert created.status_code == 201, created.text
+    assert "params" not in created.json()
     url = base + "/v1/bindings/" + created.json()["uuid"]
     other_owner, other_project = uuid.uuid4(), uuid.uuid4()
     changed = requests.put(
@@ -301,12 +302,51 @@ def test_binding_update_keeps_owner_and_project_but_allows_transport_selection(
     assert changed.json()["user"] == str(owner)
     assert changed.json()["project_id"] == str(project)
     assert changed.json()["template"] == "/v1/templates/" + str(second.uuid)
+
     hidden = requests.get(
         url,
         headers=driver.headers(user_uuid=other_owner, project_uuid=other_project),
         timeout=5,
     )
     assert hidden.status_code == 404, hidden.text
+
+    switched_back = requests.put(
+        url,
+        headers=headers,
+        json={"template": f"/v1/templates/{first.uuid}"},
+        timeout=5,
+    )
+    assert switched_back.status_code == 200, switched_back.text
+    assert switched_back.json()["template"] == f"/v1/templates/{first.uuid}"
+    assert "params" not in switched_back.json()
+
+
+def test_template_cannot_switch_to_workspace_in_place(http_server):
+    base, driver = http_server
+    _, template = email_event()
+    template.provider.insert()
+    template.insert()
+    headers = driver.headers(
+        ["exordos_notification.template.update"], project_uuid=template.project_id
+    )
+    url = f"{base}/v1/templates/{template.uuid}"
+
+    rejected = requests.put(
+        url,
+        headers=headers,
+        json={"content": {"kind": "workspace_message", "content": "Notification"}},
+        timeout=5,
+    )
+    assert rejected.status_code == 400, rejected.text
+
+    edited = requests.put(
+        url,
+        headers=headers,
+        json={"content": {"kind": "email", "title": "Edited"}},
+        timeout=5,
+    )
+    assert edited.status_code == 200, edited.text
+    assert edited.json()["content"]["title"] == "Edited"
 
 
 def test_user_exchange_preserves_both_v1_response_keys(http_server):

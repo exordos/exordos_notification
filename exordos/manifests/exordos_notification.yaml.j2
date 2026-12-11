@@ -68,7 +68,15 @@ resources:
     event_delete:
       name: "exordos_notification.event.delete"
 
+    workspace_configuration_manage:
+      name: "exordos_notification.workspace_configuration.manage"
+
   $core.iam.permissionbinding:
+    workspace_configuration_owner_binding:
+      # Core's project owner role is assigned in the owner's project.
+      role: "726f6c65-0000-0000-0000-000000000002"
+      permission: $core.iam.permissions.$workspace_configuration_manage:uuid
+      project_id: null
     iam_user_read_all_binding:
       role: $core.iam.roles.$notification_service:uuid
       # iam.user.read_all
@@ -145,6 +153,14 @@ resources:
       method: AUTO_HEX
 
 
+    notification_workspace_provider_key:
+      name: notification_workspace_provider_key
+      description: "Encryption key for Workspace credentials in Notification."
+      project_id: "12345678-c625-4fee-81d5-f691897b8142"
+      constructor:
+        kind: plain
+      method: AUTO_HEX
+
   # Compute
   $core.compute.nodes:
     notification_cp:
@@ -203,6 +219,24 @@ resources:
           audience = {$exordos_notification.imports.$var_iam_default_client_id:value}
           "
 
+
+    notification_workspace_credentials_config:
+      project_id: "12345678-c625-4fee-81d5-f691897b8142"
+      path: /etc/exordos_notification/exordos_notification.conf.d/95-workspace-credentials.conf
+      mode: "0600"
+      target:
+        kind: node
+        node: $core.compute.nodes.$notification_cp:uuid
+      on_change:
+        kind: shell
+        command: systemctl restart exordos-notification-user-api exordos-notification-mail-agent
+      body:
+        kind: text
+        content: |
+          f"
+          [workspace]
+          provider_encryption_key = {$core.secret.passwords.$notification_workspace_provider_key:value}
+          "
 
   # DNS
   $exordos_notification.imports.$core_local_domain.records:

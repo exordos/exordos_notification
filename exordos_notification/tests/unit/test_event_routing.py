@@ -155,3 +155,72 @@ class EventRoutingTest(unittest.TestCase):
             rendered = self.event.render(self.iam)
 
         self.assertEqual(["Selected", "Other"], [e.content.title for e in rendered])
+
+    def test_workspace_uses_provider_destination_and_deduplicates_bindings(self):
+        protocol = models.WorkspaceProtocol(
+            endpoint="https://workspace.example.com",
+            workspace_project_id=uuid.uuid4(),
+            topic_uuid=uuid.uuid4(),
+            access_token="fixture-token",
+        )
+        provider = models.Provider(
+            name="Workspace", project_id=self.project_uuid, protocol=protocol
+        )
+        template = models.Template(
+            name="Workspace",
+            project_id=self.project_uuid,
+            params={},
+            provider=provider,
+            event_type=self.event_type,
+            content=models.WorkspaceMessageContent(content="Notification"),
+        )
+        binding = models.Binding(
+            user=self.user_uuid,
+            project_id=self.project_uuid,
+            template=template,
+            event_type=self.event_type,
+        )
+        with mock.patch.object(models.Binding, "objects") as bindings:
+            bindings.get_all.return_value = [binding, binding]
+            (first,) = self.event.render(self.iam)
+            (second,) = self.event.render(self.iam)
+
+        self.assertEqual(protocol.destination, first.content.destination)
+        self.assertEqual(first.content.message_uuid, second.content.message_uuid)
+        self.iam.get_user.assert_not_called()
+
+    def test_workspace_default_is_scoped_to_its_notification_project(self):
+        scope = self.project_uuid
+        protocol = models.WorkspaceProtocol(
+            endpoint="https://workspace.example.com",
+            workspace_project_id=uuid.uuid4(),
+            topic_uuid=uuid.uuid4(),
+            access_token="fixture-token",
+        )
+        provider = models.Provider(
+            name="Workspace", project_id=scope, protocol=protocol
+        )
+        default = models.Template(
+            name="Workspace",
+            project_id=scope,
+            params={},
+            provider=provider,
+            event_type=self.event_type,
+            is_default=True,
+            content=models.WorkspaceMessageContent(content="Notification"),
+        )
+        with (
+            mock.patch.object(models.Binding, "objects") as bindings,
+            mock.patch.object(models.Template, "objects") as templates,
+        ):
+            bindings.get_all.return_value = []
+            templates.get_all.return_value = [default]
+
+            self.assertEqual(self.event.get_templates(), [default])
+            other = models.Event(
+                project_id=uuid.uuid4(),
+                event_type=self.event_type,
+                exchange=self.event.exchange,
+                event_params={},
+            )
+            self.assertEqual(other.get_templates(), [])
