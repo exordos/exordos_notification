@@ -606,6 +606,7 @@ source = { editable = "." }
 dependencies = [
     { name = "bazooka" },
     { name = "bjoern" },
+    { name = "cryptography" },
     { name = "gcl-iam" },
     { name = "gcl-looper" },
     { name = "gcl-sdk" },
@@ -615,6 +616,7 @@ dependencies = [
     { name = "oslo-config" },
     { name = "pyjwt", extra = ["crypto"] },
     { name = "restalchemy" },
+    { name = "urllib3" },
     { name = "zulip" },
 ]
 
@@ -650,6 +652,7 @@ requires-dist = [
     { name = "bazooka", specifier = ">=1.3.0,<2.0.0" },
     { name = "bjoern", specifier = ">=3.2.2" },
     { name = "coverage", marker = "extra == 'test'", specifier = ">=4.0" },
+    { name = "cryptography", specifier = ">=41,<48" },
     { name = "gcl-iam", specifier = ">=1.4.0,<2.0.0" },
     { name = "gcl-looper", specifier = ">=1.2.3,<2.0.0" },
     { name = "gcl-sdk", specifier = ">=3.7.5,<4.0.0" },
@@ -668,6 +671,7 @@ requires-dist = [
     { name = "shellcheck-py", marker = "extra == 'shellcheck'" },
     { name = "tox", marker = "extra == 'dev'", specifier = ">=4.56.4" },
     { name = "tox-uv", marker = "extra == 'dev'" },
+    { name = "urllib3", specifier = ">=2.2,<3" },
     { name = "zulip", specifier = ">=0.9.0,<1.0.0" },
 ]
 provides-extras = ["dev", "test", "mypy", "ruff", "shellcheck"]
