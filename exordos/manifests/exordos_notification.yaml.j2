@@ -68,7 +68,44 @@ resources:
     event_delete:
       name: "exordos_notification.event.delete"
 
+    notification_provider_create:
+      name: "notification.provider.create"
+    notification_provider_read:
+      name: "notification.provider.read"
+    notification_provider_delete:
+      name: "notification.provider.delete"
+    notification_template_create:
+      name: "notification.template.create"
+    notification_template_read:
+      name: "notification.template.read"
+    notification_template_delete:
+      name: "notification.template.delete"
+
   $core.iam.permissionbinding:
+    binding_owner_notification_provider_create:
+      role: "726f6c65-0000-0000-0000-000000000002"
+      permission: $core.iam.permissions.$notification_provider_create:uuid
+      project_id: null
+    binding_owner_notification_provider_read:
+      role: "726f6c65-0000-0000-0000-000000000002"
+      permission: $core.iam.permissions.$notification_provider_read:uuid
+      project_id: null
+    binding_owner_notification_provider_delete:
+      role: "726f6c65-0000-0000-0000-000000000002"
+      permission: $core.iam.permissions.$notification_provider_delete:uuid
+      project_id: null
+    binding_owner_notification_template_create:
+      role: "726f6c65-0000-0000-0000-000000000002"
+      permission: $core.iam.permissions.$notification_template_create:uuid
+      project_id: null
+    binding_owner_notification_template_read:
+      role: "726f6c65-0000-0000-0000-000000000002"
+      permission: $core.iam.permissions.$notification_template_read:uuid
+      project_id: null
+    binding_owner_notification_template_delete:
+      role: "726f6c65-0000-0000-0000-000000000002"
+      permission: $core.iam.permissions.$notification_template_delete:uuid
+      project_id: null
     iam_user_read_all_binding:
       role: $core.iam.roles.$notification_service:uuid
       # iam.user.read_all
@@ -128,6 +165,15 @@ resources:
 
   # Secret
   $core.secret.passwords:
+    notification_provider_key:
+      name: notification_provider_key
+      description: "Notification provider encryption key"
+      default_length: 64
+      project_id: "12345678-c625-4fee-81d5-f691897b8142"
+      constructor:
+        kind: plain
+      method: AUTO_HEX
+
     notification_db_password:
       name: notification_db_password
       description: "Notification DB password"
@@ -161,6 +207,21 @@ resources:
 
   # Config
   $core.config.configs:
+    notification_provider_key_config:
+      project_id: "12345678-c625-4fee-81d5-f691897b8142"
+      path: /etc/exordos_notification/provider.key
+      mode: "0600"
+      target:
+        kind: node
+        node: $core.compute.nodes.$notification_cp:uuid
+      on_change:
+        kind: shell
+        command: systemctl restart exordos-notification-user-api exordos-notification-mail-agent
+      body:
+        kind: text
+        content: |
+          f"{$core.secret.passwords.$notification_provider_key:value}"
+
     notification_cp_config:
       project_id: "12345678-c625-4fee-81d5-f691897b8142"
       path: /etc/exordos_init.txt

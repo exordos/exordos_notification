@@ -23,6 +23,7 @@ from restalchemy.openapi import engines as openapi_engines
 from restalchemy.openapi import structures as openapi_structures
 
 from exordos_notification import version as app_version
+from exordos_notification.common import workspace
 from exordos_notification.common.api.middlewares import errors as errors_mw
 from exordos_notification.user_api.api import routes as app_routes
 from exordos_notification.user_api.api import versions
@@ -69,6 +70,9 @@ class MetadataOnlyLoggingMiddleware(logging_mw.LoggingMiddleware):
 
 
 def build_wsgi_application(iam_engine_driver):
+    # Bjoern drops privileges after startup. Keep the key file root-only.
+    if workspace.KEY_FILE.exists():
+        workspace.cipher(workspace.KEY_FILE)
     return middlewares.attach_middlewares(
         applications.OpenApiApplication(
             route_class=get_api_application(),
