@@ -310,7 +310,13 @@ class ApnsProtocol(types_dynamic.AbstractKindModel):
 class NotificationRelayProtocol(types_dynamic.AbstractKindModel):
     KIND = "notification_relay"
 
-    transport = properties.property(types.Enum(["fcm", "apns"]), default="fcm")
+    # Older relays must reject this transport instead of ignoring the app selector.
+    transport = properties.property(
+        types.Enum(["fcm", "apns", "apns_app"]), default="fcm"
+    )
+    apns_app_id = properties.property(
+        types.AllowNone(types.String(min_length=1, max_length=255)), default=None
+    )
 
     def send(self, content, user_context, destination):
         client, event_type, project, _ = destination
@@ -325,7 +331,7 @@ class NotificationRelayProtocol(types_dynamic.AbstractKindModel):
                     "registration_token": content.registration_token,
                     "priority": content.priority,
                 }
-                if self.transport == "apns":
+                if self.transport in ("apns", "apns_app"):
                     params.update(
                         payload=json.dumps(
                             content.payload, ensure_ascii=False, separators=(",", ":")
@@ -449,9 +455,11 @@ class Provider(
             scope = f"firebase:{firebase[1]}"
             transport = {"firebase": firebase}
         elif isinstance(self.protocol, NotificationRelayProtocol):
-            destination = transports.relay_destination(self.protocol.transport)
+            destination = transports.relay_destination(
+                self.protocol.transport, self.protocol.apns_app_id
+            )
             # APNs can accept the same token after the app registers again.
-            if self.protocol.transport == "apns":
+            if self.protocol.transport in ("apns", "apns_app"):
                 return self.protocol.send(
                     content=content, user_context=user_context, destination=destination
                 )

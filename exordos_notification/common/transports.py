@@ -96,16 +96,28 @@ def _https_endpoint(url):
     return url.rstrip("/")
 
 
-@functools.lru_cache(maxsize=2)
-def relay_destination(transport):
-    """Read the Core-managed connection once per transport and worker."""
-    path = APNS_RELAY_CREDENTIALS_FILE if transport == "apns" else RELAY_CREDENTIALS_FILE
+@functools.lru_cache(maxsize=8)
+def relay_destination(transport, apns_app_id=None):
+    """Resolve the route from provider configuration, never from event data."""
+    path = (
+        APNS_RELAY_CREDENTIALS_FILE
+        if transport in ("apns", "apns_app")
+        else RELAY_CREDENTIALS_FILE
+    )
     try:
         with open(path, encoding="utf-8") as stream:
             config = json.load(stream)
         endpoint = _https_endpoint(config["notification_endpoint"])
         iam_endpoint = _https_endpoint(config["iam_endpoint"])
+        if (transport == "apns_app") != (apns_app_id is not None):
+            raise ValueError("Expected an application ID only for app-specific APNs")
         event_type = str(uuid.UUID(config["event_type_uuid"]))
+        if apns_app_id is not None:
+            # Missing mappings must not forward a new token to the legacy topic.
+            mapped = str(uuid.UUID(config["apns_event_types"][apns_app_id]))
+            if mapped == event_type:
+                raise ValueError("An APNs application needs its own event type")
+            event_type = mapped
         project = str(uuid.UUID(config["project_uuid"]))
         access_token = config.get("access_token")
         refresh_token = config.get("refresh_token")
