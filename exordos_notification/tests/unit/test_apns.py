@@ -15,6 +15,30 @@ from exordos_notification.common import transports
 from exordos_notification.dm import models
 
 
+@pytest.mark.parametrize("route", ["missing", "unknown", "legacy", "invalid"])
+def test_invalid_apns_route_does_not_use_default_receiver(monkeypatch, tmp_path, route):
+    path = tmp_path / "upstream.json"
+    config = {
+        "notification_endpoint": "https://notification.example",
+        "iam_endpoint": "https://iam.example",
+        "event_type_uuid": str(uuid.uuid4()),
+        "project_uuid": str(uuid.uuid4()),
+        "access_token": "synthetic",
+    }
+    app_id = "com.example.new"
+    if route == "unknown":
+        config["apns_event_types"] = {"com.example.other": str(uuid.uuid4())}
+    elif route == "legacy":
+        config["apns_event_types"] = {app_id: config["event_type_uuid"].upper()}
+    elif route == "invalid":
+        config["apns_event_types"] = {app_id: "invalid"}
+    path.write_text(json.dumps(config))
+    monkeypatch.setattr(transports, "APNS_RELAY_CREDENTIALS_FILE", str(path))
+    transports.relay_destination.cache_clear()
+    with pytest.raises(transports.DeliveryError, match="relay_configuration_error"):
+        transports.relay_destination("apns_app", app_id)
+
+
 def _rendered(priority="high", environment="sandbox", payload=None):
     event = mock.Mock(
         uuid=uuid.uuid4(),
